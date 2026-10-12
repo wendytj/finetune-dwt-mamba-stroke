@@ -292,3 +292,32 @@ tmux new -s train 'python train.py --experiment_code prodial-sqrt-conv-05 --lr_c
 tmux new -s train 'python train.py --experiment_code prodial-sqrt-conv-1 --lr_conv_ratio 1.0 2>&1 | tee train.log'
 
 
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-dropout-01 --drop_rate 0.1 2>&1 | tee train.log'
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-dropout-02 --drop_rate 0.2 2>&1 | tee train.log'
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-dropout-03 --drop_rate 0.3 2>&1 | tee train.log'
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-dropout-05 --drop_rate 0.5 2>&1 | tee train.log'
+
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-decay-0 --weight_decay 0 2>&1 | tee train.log'
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-decay-1e-4 --weight_decay 1e-4 2>&1 | tee train.log'
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-decay-1e-2 --weight_decay 1e-2 2>&1 | tee train.log'
+
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-bs-32 --batch_size 32 2>&1 | tee train.log'
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-bs-16 --batch_size 16 --num_workers 2 2>&1 | tee train.log'
+
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-bs-8 --batch_size 8 --num_workers 2 2>&1 | tee train.log'
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-smooth-01 --label_smoothing 0.1 --num_workers 2 2>&1 | tee train.log'
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-smooth-005 --label_smoothing 0.05 --num_workers 8 2>&1 | tee train.log'
+
+
+tmux new -s train 'python train.py --experiment_code prodial-sqrt-final-512 --img_size 512 --npz_path data/dataset_1ch_512x512_nocrop.npz --num_workers 2 --eval_batch_size 256 --max_epochs 200 --warmup_epochs 20 --early_stop_patience 40 2>&1 | tee train.log'

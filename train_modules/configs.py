@@ -82,6 +82,18 @@ def parse_args():
     parser.add_argument("--num_workers", type=int, default=CONFIG["num_workers"])
     parser.add_argument("--max_epochs", type=int, default=CONFIG["max_epochs"])
     parser.add_argument("--warmup_epochs", type=int, default=CONFIG["warmup_epochs"])
+    parser.add_argument(
+        "--early_stop_patience", 
+        type=int, 
+        default=CONFIG["early_stop_patience"], 
+        help="Jumlah epoch toleransi tanpa peningkatan metrik sebelum early stopping dipicu"
+    )
+    parser.add_argument(
+        "--early_stop_delta", 
+        type=float, 
+        default=CONFIG["early_stop_delta"], 
+        help="Ambang batas minimum perbaikan metrik untuk mereset patience counter"
+    )
     parser.add_argument("--learning_rate", type=float, default=CONFIG["learning_rate"])
     parser.add_argument("--lr_conv_ratio", type=float, default=CONFIG["lr_conv_ratio"], help="Rasio Learning Rate layer Conv CoLoRA terhadap Effective LR")
     parser.add_argument("--drop_rate", type=float, default=CONFIG["drop_rate"], help="Dropout rate sebelum classifier head")
