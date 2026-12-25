@@ -96,18 +96,15 @@ class ProDiaLLinear(nn.Module):
 
 def apply_prodial_to_model(
     model: nn.Module,
-    target_modules: list = None, # type: ignore
+    target_modules: list = None,
     r_b: int = 16,
     r_eps: int = 8
 ) -> nn.Module:
-    """
-    Injektor otomatis ProDiaL ke layer-layer linear target dalam model.
-    """
+    if not target_modules:
+       raise ValueError("harus mengisi target_modules")
+       
     for param in model.parameters():
         param.requires_grad = False
-
-    if target_modules is None:
-        target_modules = ["in_proj", "out_proj", "proj_fused", "proj_latent", "classifier"]
 
     def _inject_recursive(module_to_check):
         for name, child in module_to_check.named_children():
@@ -115,7 +112,7 @@ def apply_prodial_to_model(
                 try:
                     setattr(module_to_check, name, ProDiaLLinear(child, r_b=r_b, r_eps=r_eps))
                 except ValueError as e:
-                    print(f"  ⚠️ [ProDiaL Skipped] {name}: {e}")
+                    print(f"[ProDiaL Skipped] {name}: {e}")
             else:
                 _inject_recursive(child)
 

@@ -89,21 +89,12 @@ def get_stroke_dataloaders(
     if use_persistent:
         base_kwargs["prefetch_factor"] = 1
 
-    train_loader = DataLoader(
-        train_dataset, batch_size=batch_size, shuffle=True, **base_kwargs
-    )
-    val_loader = DataLoader(
-        val_dataset, batch_size=eval_batch_size, shuffle=False, **base_kwargs
-    )
-    
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, **base_kwargs)
+    val_loader = DataLoader(val_dataset, batch_size=eval_batch_size, shuffle=False, **base_kwargs)
     test_loader = None
     if test_dataset is not None:
-        test_loader = DataLoader(
-            test_dataset, batch_size=eval_batch_size, shuffle=False, **base_kwargs
-        )
+        test_loader = DataLoader(test_dataset, batch_size=eval_batch_size, shuffle=False, **base_kwargs)        
 
-    # 5. Transformasi GPU On-The-Fly (Anatomy-Preserving CT Scan)
-    # matikan horizontal flip dan gaussian blur
     gpu_train_transform_trial3 = v2.Compose([
         v2.Lambda(
             lambda x: x.repeat(1, 3, 1, 1)
@@ -111,16 +102,14 @@ def get_stroke_dataloaders(
             else x
         ),
         v2.ToDtype(torch.float32, scale=False), 
-        v2.RandomHorizontalFlip(p=0.0),  # Dimatikan
         v2.RandomAffine(
-            degrees=5,  # type: ignore
+            degrees=5,
             translate=(0.03, 0.03), 
             scale=(0.95, 1.05),
             interpolation=v2.InterpolationMode.BILINEAR,
             fill=0
         ),
     ])
-
 
     gpu_eval_transform = v2.Compose([
         v2.Lambda(

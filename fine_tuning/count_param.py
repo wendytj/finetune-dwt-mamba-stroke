@@ -151,4 +151,4 @@ def main():
 if __name__ == "__main__":
     main()
 
-# python fine_tuning/count_param.py --lora_r 64 --lora_a 128 --lora_dropout 0.0 --prodial_r_eps 64 --prodial_r_b 128
+# python fine_tuning/count_param.py --lora_r 32 --lora_a 64 --lora_dropout 0.0 --prodial_r_eps 32 --prodial_r_b 128

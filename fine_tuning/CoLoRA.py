@@ -86,49 +86,33 @@ class CoLoRAConv2d(nn.Module):
             self.original_conv.bias.requires_grad = True # type: ignore
 
 
-def apply_colora_to_model(
-    model: nn.Module, target_modules: list = None  # type: ignore
-) -> nn.Module:
-    """Injektor presisi CoLoRA ke seluruh layer Conv2d target dengan traversal nama lengkap."""
+def apply_colora_to_model(model: nn.Module, target_modules: list = None) -> nn.Module:
     if target_modules is None:
-        target_modules = [
-            "pe_branches",
-            "pm_branches",
-            "conv_branch",
-            "mb_gsf.proj",
-            "latent_encoder",
-        ]
-
+        raise ValueError("harus mengisi target_modules")
+    
     modules_to_replace = []
 
-    # Traversal menggunakan named_modules agar kompatibel dengan nn.Sequential / nn.ModuleList
     for full_name, module in model.named_modules():
         for child_name, child in module.named_children():
             if isinstance(child, nn.Conv2d):
-                child_full_name = (
-                    f"{full_name}.{child_name}" if full_name else child_name
-                )
-                if any(
-                    target in child_full_name for target in target_modules
-                ):
-                    modules_to_replace.append(
-                        (module, child_name, child, child_full_name)
-                    )
+                child_full_name = (f"{full_name}.{child_name}" if full_name else child_name)
+                if any(target in child_full_name for target in target_modules):
+                    modules_to_replace.append((module, child_name, child, child_full_name))
 
     injected_count = 0
     for parent, child_name, child_conv, child_full_name in modules_to_replace:
         try:
-            # FIX: Penanganan aman jika parent adalah nn.ModuleList
             if isinstance(parent, nn.ModuleList):
                 parent[int(child_name)] = CoLoRAConv2d(child_conv)
             else:
                 setattr(parent, child_name, CoLoRAConv2d(child_conv))
             injected_count += 1
         except Exception as e:
-            print(f"  ⚠️ [CoLoRA Skipped] {child_full_name}: {e}")
+            print(f"[CoLoRA Skipped] {child_full_name}: {e}")
 
-    print(f"✅ Total {injected_count} layer Conv2d berhasil disuntik CoLoRA!")
+    print(f"Total {injected_count} layer Conv2d berhasil disuntik CoLoRA!")
     return model
+
 
 
 def merge_colora_weights(model: nn.Module) -> nn.Module:

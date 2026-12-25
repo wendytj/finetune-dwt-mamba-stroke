@@ -7,8 +7,19 @@ if PROJECT_ROOT not in sys.path:
 
 import torch.nn as nn
 from peft import LoraConfig, get_peft_model, PeftModel
-from .ProDiaL import apply_prodial_to_model, merge_prodial_weights
-from .CoLoRA import apply_colora_to_model, merge_colora_weights, CoLoRAConv2d
+try:
+  from fine_tuning.ProDiaL import (
+      apply_prodial_to_model,
+      merge_prodial_weights,
+  )
+  from fine_tuning.CoLoRA import (
+      CoLoRAConv2d,
+      apply_colora_to_model,
+      merge_colora_weights,
+  )
+except ImportError:
+  from ProDiaL import apply_prodial_to_model, merge_prodial_weights
+  from CoLoRA import apply_colora_to_model, merge_colora_weights, CoLoRAConv2d
 
 # ==============================================================================
 # MASTER LIST SELURUH MODUL BERBOBOT DI DWT-MAMBA
@@ -73,48 +84,29 @@ def apply_prodial(model: nn.Module, r_eps: int = 8, r_b: int = 16, target_module
     print(f"⚡ [ProDiaL Injected] r_b={r_b}, r_eps={r_eps} pada {target_modules}")
     return peft_model
 
-def apply_peft(
-    model: nn.Module,
-    method: str = "dora",
-    r: int = 8,
-    alpha: int = 16,
-    dropout: float = 0.05,
-    r_b: int = 16,
-    target_modules: list = None, # type: ignore
-    use_colora_for_conv: bool = True
+def apply_peft(model: nn.Module, method: str = "prodial", r: int = 8, alpha: int = 16,
+    dropout: float = 0.05, r_b: int = 16, target_modules: list = None, use_colora_for_conv: bool = True
 ) -> nn.Module:
     if method is None or str(method).lower() in ["full", "none"]:
-        print("🔓 [PEFT Config] Mode Full Fine-Tuning.")
+        print("[PEFT Config] Mode Full Fine-Tuning.")
         return model
-
     method = method.lower()
-
-    # 1. Bekukan seluruh parameter dasar model
     for param in model.parameters():
         param.requires_grad = False
-
-    # 2. Track 1: Terapkan CoLoRA pada Layer Konvolusi
     if use_colora_for_conv:
-        print("🎨 [Dual-Track PEFT] Mengaplikasikan CoLoRA pada layer Konvolusi (2D Spasial)...")
+        print("[Dual-Track PEFT] Mengaplikasikan CoLoRA pada layer Konvolusi (2D Spasial)...")
         model = apply_colora_to_model(model, target_modules=CONV_TARGET_MODULES)
-
-    # 3. Track 2: Terapkan Adaptor Linear Pilihan
     raw_targets = LINEAR_TARGET_MODULES if target_modules is None else target_modules
-    
     skipped = [m for m in raw_targets if m in ["dt_proj", "x_proj"]]
     linear_targets = [m for m in raw_targets if m not in ["dt_proj", "x_proj"]]
-
     if skipped:
-        print(f"🛡️ [Safety Notice] Modul {skipped} dilewati secara otomatis dari adaptasi PEFT demi stabilitas Mamba SSM.")
-
+        print(f"[Safety Notice] Modul {skipped} dilewati secara otomatis dari adaptasi PEFT demi stabilitas Mamba SSM.")
     if method == "lora":
         model = apply_lora(model, r=r, alpha=alpha, dropout=dropout, target_modules=linear_targets)
     elif method == "dora":
         model = apply_dora(model, r=r, alpha=alpha, dropout=dropout, target_modules=linear_targets)
     elif method == "prodial":
         model = apply_prodial(model, r_eps=r, r_b=r_b, target_modules=linear_targets)
-
-    # 4. 🚨 RE-ENABLE CoLoRA (Mencegah ter-freeze ulang oleh get_peft_model / ProDiaL)
     if use_colora_for_conv:
         for m in model.modules():
             if isinstance(m, CoLoRAConv2d):
@@ -122,7 +114,6 @@ def apply_peft(
                     p.requires_grad = True
                 for p in m.pointwise.parameters():
                     p.requires_grad = True
-
     return model
 
 

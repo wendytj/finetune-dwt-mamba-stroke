@@ -10,7 +10,33 @@ from train_modules.loss import compute_class_weights, build_loss_criterion
 from architectures.DWTMamba import DWTMamba
 from fine_tuning.peft_wrapper import apply_peft, CONV_TARGET_MODULES
 
-def build_optimizer_and_scheduler(model, effective_lr, weight_decay, warmup_epochs, max_epochs, lr_conv_ratio=0.1):
+def build_optimizer_and_scheduler(model, effective_lr, weight_decay, warmup_epochs, max_epochs, lr_conv_ratio=0.1, from_scratch=False):
+    if from_scratch:
+        all_params = [p for p in model.parameters() if p.requires_grad]
+        all_count = sum(p.numel() for p in all_params)
+        optimizer_grouped_parameters = [
+            {
+                "params": all_params,
+                "lr": effective_lr,
+                "weight_decay": weight_decay,
+                "name": "all_from_scratch",
+            }
+        ]
+        optimizer = optim.AdamW(optimizer_grouped_parameters, eps=1e-6)
+        print("⚙️ [From Scratch AdamW Optimizer Setup]")
+        print(
+            " 🎯 Total Parameter Dilatih (Optimized):"
+            f" {all_count:,} params across 1 uniform group"
+        )
+        print(
+            f" └─ 1. All Parameters (From Scratch)    : {len(all_params):>3d} tensors |"
+            f" {all_count:>10,} params | LR: {effective_lr:.6f} (1.00x)"
+        )
+        scheduler_warmup = LinearLR(optimizer, start_factor=0.1, end_factor=1.0, total_iters=warmup_epochs)
+        scheduler_decay = CosineAnnealingLR(optimizer, T_max=max_epochs - warmup_epochs, eta_min=effective_lr * 0.01)
+        scheduler = SequentialLR(optimizer, schedulers=[scheduler_warmup, scheduler_decay], milestones=[warmup_epochs])
+        return optimizer, scheduler, []
+
     conv_params = []
     dora_magnitude_params = []
     peft_params = []
@@ -63,192 +89,165 @@ def evaluate_best_checkpoints(
     test_loader,
     gpu_eval_transform,
 ):
-  print(
-      "\n🧪 Mengevaluasi Performance (Train, Val, Test Set) untuk Kedua Model"
-      " Terbaik..."
-  )
+    print(
+        "\n🧪 Mengevaluasi Performance (Train, Val, Test Set) untuk Kedua Model"
+        " Terbaik..."
+    )
 
-  def wrap_eval_results(eval_tuple):
-    if eval_tuple is None or eval_tuple[0] is None:
-      return None, None
-    metrics_dict, cm = logger.compute_metrics(*eval_tuple)
-    res_dict = {
-        "confusion_matrix": cm.tolist() if hasattr(cm, "tolist") else cm,
-        "global_metrics": metrics_dict["global_metrics"],
-        "per_class_metrics": metrics_dict["per_class_metrics"],
-    }
-    return res_dict, cm
+    def wrap_eval_results(eval_tuple):
+        if eval_tuple is None or eval_tuple[0] is None:
+            return None, None
+        metrics_dict, cm = logger.compute_metrics(*eval_tuple)
+        res_dict = {
+            "confusion_matrix": cm.tolist() if hasattr(cm, "tolist") else cm,
+            "global_metrics": metrics_dict["global_metrics"],
+            "per_class_metrics": metrics_dict["per_class_metrics"],
+        }
+        return res_dict, cm
 
-  def eval_single_checkpoint(ckpt_path, desc_tag):
-    if not os.path.exists(ckpt_path):
-      print(f"⚠️ Checkpoint tidak ditemukan: {ckpt_path}")
-      return None, None, None, None, None
+    def eval_single_checkpoint(ckpt_path, desc_tag):
+        if not os.path.exists(ckpt_path):
+            print(f"⚠️ Checkpoint tidak ditemukan: {ckpt_path}")
+            return None, None, None, None, None
 
-    print(f"  --> Evaluasi Model '{desc_tag}'...")
+        print(f"  --> Evaluasi Model '{desc_tag}'...")
+        gc.collect()
+        torch.cuda.empty_cache()
 
-    # 1. Bersihkan RAM & VRAM
+        checkpoint = torch.load(ckpt_path, map_location=device)
+        if isinstance(checkpoint, dict) and "model_state" in checkpoint:
+            model_state = checkpoint["model_state"]
+            ckpt_weights = checkpoint.get("class_weights", None)
+        else:
+            model_state = checkpoint
+        ckpt_weights = None
+
+        model.load_state_dict(model_state)
+
+        if ckpt_weights is not None:
+            if hasattr(criterion, "weight"):
+                setattr(criterion, "weight", ckpt_weights.to(device))
+            elif hasattr(criterion, "loss_fn") and hasattr(getattr(criterion, "loss_fn"), "weight"):
+                setattr(criterion.loss_fn, "weight", ckpt_weights.to(device))
+
+        model.eval()
+
+        with torch.no_grad():
+            tr_eval = evaluate(model, train_eval_loader, criterion, device, 
+                               gpu_eval_transform, desc=f"Eval Train ({desc_tag})")
+            va_eval = evaluate(model, val_loader, criterion, device, 
+                               gpu_eval_transform,desc=f"Eval Val ({desc_tag})",)
+            te_eval = None
+            if test_loader is not None:
+                te_eval = evaluate(model, test_loader, criterion, device, 
+                                   gpu_eval_transform, desc=f"Testing ({desc_tag})",)
+                
+        def extract_raw_tuple(res):
+            if res is None:
+                return None
+            return res[2] if len(res) == 3 else res
+
+        tr_raw = extract_raw_tuple(tr_eval)
+        va_raw = extract_raw_tuple(va_eval)
+        te_raw = extract_raw_tuple(te_eval)
+
+        tr_res, _ = wrap_eval_results(tr_raw)
+        va_res, _ = wrap_eval_results(va_raw)
+        te_res, cm_te = wrap_eval_results(te_raw)
+
+        del tr_raw, va_raw, tr_eval, va_eval, checkpoint, model_state
+        gc.collect()
+
+        return tr_res, va_res, te_res, cm_te, te_raw
+
+    same_best_epoch = best_mcc_epoch == best_loss_epoch
+
+    tr_mcc_res, va_mcc_res, te_mcc_res, cm_mcc, te_raw_mcc = (
+        eval_single_checkpoint(
+            path_best_val_mcc, f"Best MCC (Ep {best_mcc_epoch})"
+        )
+    )
+
+    # Paksa pembersihan RAM sebelum masuk checkpoint 2
     gc.collect()
     torch.cuda.empty_cache()
 
-    # 2. Load Weights ke Model Instance yang Sudah Ada (Tanpa Re-init Class)
-    checkpoint = torch.load(ckpt_path, map_location=device)
-    if isinstance(checkpoint, dict) and "model_state" in checkpoint:
-      model_state = checkpoint["model_state"]
-      ckpt_weights = checkpoint.get("class_weights", None)
+    # Evaluasi Checkpoint 2 (Best Val Loss)
+    if same_best_epoch:
+        print(
+            "💡 Epoch terbaik MCC dan Loss sama! Menggunakan hasil evaluasi yang"
+            " sama."
+        )
+        tr_loss_res, va_loss_res, te_loss_res, cm_loss, te_raw_loss = (
+            tr_mcc_res,
+            va_mcc_res,
+            te_mcc_res,
+            cm_mcc,
+            te_raw_mcc,
+        )
     else:
-      model_state = checkpoint
-      ckpt_weights = None
-
-    model.load_state_dict(model_state)
-
-    if ckpt_weights is not None:
-      if hasattr(criterion, "weight"):
-        setattr(criterion, "weight", ckpt_weights.to(device))
-      elif hasattr(criterion, "loss_fn") and hasattr(
-          getattr(criterion, "loss_fn"), "weight"
-      ):
-        setattr(criterion.loss_fn, "weight", ckpt_weights.to(device))
-
-    model.eval()
-
-    # 3. Jalankan Evaluasi
-    with torch.no_grad():
-      tr_eval = evaluate(
-          model,
-          train_eval_loader,
-          criterion,
-          device,
-          gpu_eval_transform,
-          desc=f"Eval Train ({desc_tag})",
-      )
-      va_eval = evaluate(
-          model,
-          val_loader,
-          criterion,
-          device,
-          gpu_eval_transform,
-          desc=f"Eval Val ({desc_tag})",
-      )
-
-      te_eval = None
-      if test_loader is not None:
-        te_eval = evaluate(
-            model,
-            test_loader,
-            criterion,
-            device,
-            gpu_eval_transform,
-            desc=f"Testing ({desc_tag})",
+        tr_loss_res, va_loss_res, te_loss_res, cm_loss, te_raw_loss = (
+            eval_single_checkpoint(
+                path_best_val_loss, f"Best Loss (Ep {best_loss_epoch})"
+            )
         )
 
-    def extract_raw_tuple(res):
-      if res is None:
-        return None
-      return res[2] if len(res) == 3 else res
-
-    tr_raw = extract_raw_tuple(tr_eval)
-    va_raw = extract_raw_tuple(va_eval)
-    te_raw = extract_raw_tuple(te_eval)
-
-    tr_res, _ = wrap_eval_results(tr_raw)
-    va_res, _ = wrap_eval_results(va_raw)
-    te_res, cm_te = wrap_eval_results(te_raw)
-
-    # 💡 PENTING: Segera hapus objek array mentah dari RAM
-    del tr_raw, va_raw, tr_eval, va_eval, checkpoint, model_state
-    gc.collect()
-
-    return tr_res, va_res, te_res, cm_te, te_raw
-
-  same_best_epoch = best_mcc_epoch == best_loss_epoch
-
-  # Evaluasi Checkpoint 1 (Best Val MCC)
-  tr_mcc_res, va_mcc_res, te_mcc_res, cm_mcc, te_raw_mcc = (
-      eval_single_checkpoint(
-          path_best_val_mcc, f"Best MCC (Ep {best_mcc_epoch})"
-      )
-  )
-
-  # Paksa pembersihan RAM sebelum masuk checkpoint 2
-  gc.collect()
-  torch.cuda.empty_cache()
-
-  # Evaluasi Checkpoint 2 (Best Val Loss)
-  if same_best_epoch:
-    print(
-        "💡 Epoch terbaik MCC dan Loss sama! Menggunakan hasil evaluasi yang"
-        " sama."
-    )
-    tr_loss_res, va_loss_res, te_loss_res, cm_loss, te_raw_loss = (
-        tr_mcc_res,
-        va_mcc_res,
-        te_mcc_res,
-        cm_mcc,
-        te_raw_mcc,
-    )
-  else:
-    tr_loss_res, va_loss_res, te_loss_res, cm_loss, te_raw_loss = (
-        eval_single_checkpoint(
-            path_best_val_loss, f"Best Loss (Ep {best_loss_epoch})"
+    logger.export_csv()
+    if te_raw_mcc is not None:
+        logger.plot_learning_curves(
+            test_eval=te_raw_mcc, filename="training_dashboard.png"
         )
-    )
 
-  logger.export_csv()
-  if te_raw_mcc is not None:
-    logger.plot_learning_curves(
-        test_eval=te_raw_mcc, filename="training_dashboard.png"
-    )
-
-  summary_json_path = os.path.join(logger.save_dir, "best_model_metrics.json")
-  with open(summary_json_path, "w", encoding="utf-8") as f:
-    json.dump(
-        {
-            "dataset_info": {
-                "num_classes": CONFIG["num_classes"],
-                "class_labels": (
-                    logger.class_names
-                    if hasattr(logger, "class_names")
-                    else ["Normal", "Ischemia", "Bleeding"]
+    summary_json_path = os.path.join(logger.save_dir, "best_model_metrics.json")
+    with open(summary_json_path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "dataset_info": {
+                    "num_classes": CONFIG["num_classes"],
+                    "class_labels": (
+                        logger.class_names
+                        if hasattr(logger, "class_names")
+                        else ["Normal", "Ischemia", "Bleeding"]
+                    ),
+                    "train_class_counts": class_counts.tolist(),
+                    "initial_class_weights": class_weights.cpu().tolist(),
+                },
+                "hyperparameters": (
+                    logger.hparams if hasattr(logger, "hparams") else CONFIG
                 ),
-                "train_class_counts": class_counts.tolist(),
-                "initial_class_weights": class_weights.cpu().tolist(),
+                "model_by_val_mcc": {
+                    "criterion": "best_val_mcc",
+                    "best_epoch": best_mcc_epoch,
+                    "best_metric_value": best_val_mcc,
+                    "train_results": tr_mcc_res,
+                    "val_results": va_mcc_res,
+                    "test_results": te_mcc_res,
+                },
+                "model_by_val_loss": {
+                    "criterion": "best_val_loss",
+                    "best_epoch": best_loss_epoch,
+                    "best_metric_value": best_val_loss,
+                    "train_results": tr_loss_res,
+                    "val_results": va_loss_res,
+                    "test_results": te_loss_res,
+                },
             },
-            "hyperparameters": (
-                logger.hparams if hasattr(logger, "hparams") else CONFIG
-            ),
-            "model_by_val_mcc": {
-                "criterion": "best_val_mcc",
-                "best_epoch": best_mcc_epoch,
-                "best_metric_value": best_val_mcc,
-                "train_results": tr_mcc_res,
-                "val_results": va_mcc_res,
-                "test_results": te_mcc_res,
-            },
-            "model_by_val_loss": {
-                "criterion": "best_val_loss",
-                "best_epoch": best_loss_epoch,
-                "best_metric_value": best_val_loss,
-                "train_results": tr_loss_res,
-                "val_results": va_loss_res,
-                "test_results": te_loss_res,
-            },
-        },
-        f,
-        indent=4,
-    )
+            f,
+            indent=4,
+        )
 
-  if cm_mcc is not None:
-    logger.plot_confusion_matrix(
-        cm_mcc, filename="test_confusion_matrix_by_mcc.png"
-    )
-  if cm_loss is not None:
-    logger.plot_confusion_matrix(
-        cm_loss, filename="test_confusion_matrix_by_loss.png"
-    )
+    if cm_mcc is not None:
+        logger.plot_confusion_matrix(
+            cm_mcc, filename="test_confusion_matrix_by_mcc.png"
+        )
+    if cm_loss is not None:
+        logger.plot_confusion_matrix(
+            cm_loss, filename="test_confusion_matrix_by_loss.png"
+        )
 
-  print(
-      f"✨ Eksperimen Selesai! Seluruh metrik disimpan di: {summary_json_path}"
-  )
+    print(
+        f"✨ Eksperimen Selesai! Seluruh metrik disimpan di: {summary_json_path}"
+    )
 
 def run_training_pipeline(model, raw_model, loaders, transforms, amp_params, logger, device, train_eval_loader):
     train_loader, val_loader, test_loader = loaders
@@ -270,12 +269,12 @@ def run_training_pipeline(model, raw_model, loaders, transforms, amp_params, log
     original_weights = class_weights.clone()
     criterion = build_loss_criterion(CONFIG, class_weights=class_weights)
 
-    # 2. Setup Optimizer & Scheduler
+    from_scratch = bool(CONFIG.get("from_scratch", False))
     optimizer, scheduler, dora_magnitude_params = build_optimizer_and_scheduler(
-        model, CONFIG["effective_lr"], CONFIG["weight_decay"], CONFIG["warmup_epochs"], CONFIG["max_epochs"], CONFIG["lr_conv_ratio"]
+        model, CONFIG["effective_lr"], CONFIG["weight_decay"], CONFIG["warmup_epochs"],
+        CONFIG["max_epochs"], CONFIG["lr_conv_ratio"], from_scratch=from_scratch
     )
 
-    # 3. Setup Checkpoint Paths & State Variables
     start_epoch, best_val_mcc, best_val_loss = 1, -1.0, float("inf")
     best_mcc_epoch, best_loss_epoch, patience_counter = -1, -1, 0
 
@@ -316,7 +315,8 @@ def run_training_pipeline(model, raw_model, loaders, transforms, amp_params, log
 
     # 5. Training Loop Utama
     try:
-        print("🔥 Memulai Pelatihan Aktif...")
+        run_title = "DWT-Mamba (From Scratch)" if from_scratch else "DWT-Mamba"
+        print(f"🔥 Memulai Pelatihan Aktif {run_title}...")
         for epoch in range(start_epoch, CONFIG["max_epochs"] + 1):
             train_loss, train_acc = train_one_epoch(
                 model, train_loader, criterion, optimizer, device, 
@@ -328,10 +328,14 @@ def run_training_pipeline(model, raw_model, loaders, transforms, amp_params, log
             scheduler.step()
             val_metrics, _ = logger.compute_metrics(*val_eval)
             val_f1, val_mcc = val_metrics["global_metrics"]["f1_score_macro"], val_metrics["global_metrics"]["mcc"]
-            current_lr = optimizer.param_groups[1]['lr']
-
-            if (
-                CONFIG["use_class_weights"]
+            current_lr = (
+                optimizer.param_groups[0]['lr']
+                if (from_scratch or len(optimizer.param_groups) < 2)
+                else optimizer.param_groups[1]['lr']
+            )
+            
+            # ... pengambilan checkpoint dan mekanisme early stopping di bawahnya
+            if (CONFIG["use_class_weights"]
                 and CONFIG["weight_mode"] in ["d-b-mcc", "d-b-acc"]
                 and "per_class_metrics" in val_metrics
             ):

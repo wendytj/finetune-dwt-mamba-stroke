@@ -10,10 +10,18 @@ def safe_atomic_save(obj, path):
 def sanitize_peft_hparams(config: dict) -> dict:
     """Membersihkan parameter PEFT yang tidak relevan agar JSON log tetap rapi."""
     clean_cfg = config.copy()
+    from_scratch = bool(clean_cfg.get("from_scratch", False))
     method = str(clean_cfg.get("peft_method", "full")).lower()
 
+    if from_scratch:
+        clean_cfg["from_scratch"] = True
+        clean_cfg["peft_method"] = "none"
+        clean_cfg["pretrained_path"] = None
+        clean_cfg.pop("lr_conv_ratio", None)
+        method = "none"
+
     if method in ["full", "none"]:
-        clean_cfg["peft_method"] = "full"
+        clean_cfg["peft_method"] = "none" if from_scratch else "full"
         # 🌟 Hapus seluruh parameter spesifik PEFT (termasuk target_modules)
         for key in [
             "lora_r",

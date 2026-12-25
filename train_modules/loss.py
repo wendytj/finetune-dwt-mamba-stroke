@@ -10,16 +10,10 @@ def compute_class_weights(
     device,
     use_class_weights=True,
     weight_mode="sqrt",
-    beta=0.999,
-    delta=0.5,
-    per_class_mcc=None,
-    per_class_acc= None,
-    class_counts=None,  # 🌟 1. Disamakan nama parameternya menjadi plural
+    beta=0.999, delta=0.5, per_class_mcc=None, per_class_acc= None, class_counts=None,  
 ):
-    """Menghitung bobot kelas berdasarkan strategi statis maupun dinamis (MCC Feedback)."""
 
-    # 🌟 2. Logika Caching: Ekstrak label HANYA jika class_counts belum ada di memori
-    if class_counts is None:
+    if class_counts is None: # hanya jika class_counts belum ada di memori
         if hasattr(train_loader.dataset, "labels"):
             train_labels = torch.tensor(train_loader.dataset.labels)
         elif hasattr(train_loader.dataset, "targets"):

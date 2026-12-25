@@ -36,23 +36,26 @@ def main():
         CONFIG["in_channels"] = 3
         print("💡 Auto-detected 3-channel dataset dari npz_path! Mengubah in_channels=3.")
 
+    if CONFIG.get("from_scratch", False):
+        CONFIG["peft_method"] = "none"
+        CONFIG["lr_conv_ratio"] = 1.0
+        CONFIG["pretrained_path"] = None
+
     CONFIG["effective_lr"] = CONFIG["learning_rate"] * (CONFIG["batch_size"] / 16) ** 0.5
 
-    # Seed reproducibility
     torch.manual_seed(CONFIG["seed"])
     torch.cuda.manual_seed_all(CONFIG["seed"])
     np.random.seed(CONFIG["seed"])
     random.seed(CONFIG["seed"])
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"🚀 Memulai Eksekusi pada Perangkat: {device}")
-    print(f"💡 Base LR: {CONFIG['learning_rate']} | Effective LR (Batch Size {CONFIG['batch_size']}): {CONFIG['effective_lr']:.6f}")
-
+    print(f"Memulai Eksekusi pada Perangkat: {device}")
+    print(f"From Scratch: {CONFIG['from_scratch']} | PEFT: {CONFIG['peft_method']}")
+    print(f"Base LR: {CONFIG['learning_rate']} | Effective LR (Batch Size {CONFIG['batch_size']}): {CONFIG['effective_lr']:.6f}")
+    
     use_bf16 = torch.cuda.is_bf16_supported()
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
-    scaler = torch.amp.GradScaler("cuda", enabled=not use_bf16) # type: ignore
-
-    # Load Data
+    scaler = torch.amp.GradScaler("cuda", enabled=not use_bf16)
     loader_output = get_stroke_dataloaders(
         npz_path=CONFIG["npz_path"],
         config=CONFIG.get("split_config", "split_80_10_10"),
@@ -61,13 +64,11 @@ def main():
         eval_batch_size=CONFIG["eval_batch_size"],
         num_workers=CONFIG["num_workers"],
     )
-
     if len(loader_output) == 6:
         train_loader, val_loader, test_loader, num_classes, gpu_train_transform, gpu_eval_transform = loader_output
     else:
         train_loader, val_loader, num_classes, gpu_train_transform, gpu_eval_transform = loader_output
         test_loader = None
-
     train_eval_loader = DataLoader(
         train_loader.dataset,
         batch_size=CONFIG["eval_batch_size"],
@@ -76,10 +77,10 @@ def main():
         pin_memory=True
     )
 
+
     CONFIG["num_classes"] = num_classes
     class_names = ["Normal", "Ischemia", "Bleeding"]
-
-    # Inisialisasi Model DWT-Mamba
+    
     model = DWTMamba(
         in_channels=CONFIG["in_channels"],
         num_classes=CONFIG["num_classes"],
@@ -93,53 +94,54 @@ def main():
         latent_dim=CONFIG["latent_dim"],
         proj_dim=CONFIG["proj_dim"],
         drop_rate=CONFIG["drop_rate"]
-    ).to(device).to(memory_format=torch.channels_last) # type: ignore
-
-    model.load_pretrained_weights(CONFIG["pretrained_path"], device=device)
-
-    active_r = CONFIG["prodial_r_eps"] if CONFIG["peft_method"] == "prodial" else CONFIG["lora_r"]
-
-    model = apply_peft(
-        model,
-        method=CONFIG["peft_method"],
-        r=active_r,
-        alpha=CONFIG["lora_alpha"],
-        dropout=CONFIG["lora_dropout"],
-        r_b=CONFIG["prodial_r_b"],
-        target_modules=CONFIG.get("target_modules", None), # type: ignore
-    )
-    model = model.to(device).to(memory_format=torch.channels_last) # type: ignore
-
-    # if hasattr(model, "gradient_checkpointing_enable"):
-    #     model.gradient_checkpointing_enable()
+    ).to(device).to(memory_format=torch.channels_last)
+    if not CONFIG.get("from_scratch", False):
+        model.load_pretrained_weights(CONFIG["pretrained_path"], device=device)
+        active_r = CONFIG["prodial_r_eps"] if CONFIG["peft_method"] == "prodial" else CONFIG["lora_r"]
+        model = apply_peft(
+            model,
+            method=CONFIG["peft_method"],
+            r=active_r,
+            alpha=CONFIG["lora_alpha"],
+            dropout=CONFIG["lora_dropout"],
+            r_b=CONFIG["prodial_r_b"],
+            target_modules=CONFIG.get("target_modules", None),
+        )
+        model = model.to(device).to(memory_format=torch.channels_last)
+        summary_tag = "PEFT Param Summary"
+    else:
+        print("🔓 [From Scratch] Melewati load_pretrained_weights(); seluruh parameter diinisialisasi acak.")
+        for param in model.parameters():
+            param.requires_grad = True
+        model = model.to(device).to(memory_format=torch.channels_last)
+        summary_tag = "From Scratch Param Summary"
 
     raw_model = model
-
     trainable_p = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total_p = sum(p.numel() for p in model.parameters())
-    print(f"📊 [PEFT Param Summary] Trainable: {trainable_p:,} / {total_p:,} ({100 * trainable_p / total_p:.2f}%)")
 
+    print(f"[{summary_tag}] Trainable: {trainable_p:,} / {total_p:,} ({100 * trainable_p / total_p:.2f}%)")
+    
     clean_hparams = sanitize_all_hparams(CONFIG)
+    
     logger = ExperimentLogger(
         save_dir=f"./logs/{CONFIG['experiment_code']}",
         class_names=class_names,
         hparams=clean_hparams
     )
-
+    
     run_mock_test(model, train_loader, device, gpu_eval_transform)
-
     if args.dry_run:
         print("💡 Mode --dry_run selesai. Program keluar tanpa melakukan pelatihan.")
         return
-
+    
     gc.collect()
     torch.cuda.empty_cache()
-
+    
     loaders = (train_loader, val_loader, test_loader)
     transforms = (gpu_train_transform, gpu_eval_transform)
     amp_params = (amp_dtype, use_bf16, scaler)
 
-    # Jalankan Siklus Pelatihan Penuh
     run_training_pipeline(model, raw_model, loaders, transforms, amp_params, logger, device, train_eval_loader)
 
 if __name__ == "__main__":

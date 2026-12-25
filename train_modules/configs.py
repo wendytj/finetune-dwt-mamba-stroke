@@ -6,7 +6,7 @@ CONFIG = {
     "seed": 42,
     
     "num_classes": 3,
-    "npz_path": "data/dataset_1ch_224x224_nocrop.npz",
+    "npz_path": "data/dataset_cls_1ch_224x224_nocrop.npz",
     "pretrained_path": "weights/pretrained_weights.pth",
     "batch_size": 64,
     "eval_batch_size": 1024,
@@ -27,8 +27,9 @@ CONFIG = {
     "proj_dim": 256,
     "drop_rate": 0,
     
-    # Konfigurasi PEFT
-    "peft_method": "prodial",       # 'lora', 'dora', 'prodial', atau 'full'
+    # Saklar From Scratch & Konfigurasi PEFT
+    "from_scratch": True,          # True -> tanpa bobot pretrained & 1 uniform base_lr group
+    "peft_method": "prodial",       # 'lora', 'dora', 'prodial', 'full', atau 'none'
     "target_modules": [          
         "in_proj", 
         "out_proj", 
@@ -106,7 +107,13 @@ def parse_args():
     parser.add_argument("--in_channels", type=int, default=CONFIG["in_channels"], choices=[1, 3])
     parser.add_argument("--pretrained_path", type=str, default=CONFIG["pretrained_path"])
 
-    parser.add_argument("--peft_method", type=str, default=CONFIG["peft_method"], choices=["lora", "dora", "prodial", "full"])
+    parser.add_argument(
+        "--from_scratch",
+        action=argparse.BooleanOptionalAction,
+        default=CONFIG["from_scratch"],
+        help="Latih seluruh parameter dari acak (tanpa bobot pretrained & 1 uniform base_lr group)",
+    )
+    parser.add_argument("--peft_method", type=str, default=CONFIG["peft_method"], choices=["lora", "dora", "prodial", "full", "none"])
     parser.add_argument("--lora_r", type=int, default=CONFIG["lora_r"])
     parser.add_argument("--lora_alpha", type=int, default=CONFIG["lora_alpha"])
     parser.add_argument("--lora_dropout", type=float, default=CONFIG["lora_dropout"])
